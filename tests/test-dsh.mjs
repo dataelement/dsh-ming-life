@@ -12,7 +12,7 @@ await writeFile(join(dist, 'index.html'), '<!doctype html><title>ming</title>', 
 await writeFile(join(dist, 'assets', 'a.js'), 'console.log(1)', 'utf8')
 process.env.DSH_MING_LIFE_ROOT = root
 process.env.DSH_MING_LIFE_DIST = dist
-const { ensureProject, saveProfile, slugify, handleApi, listProjects, migrate } = await import('../dsh/index.js')
+const { apply, ensureProject, saveProfile, slugify, handleApi, listProjects, migrate } = await import('../dsh/index.js')
 
 function fakeRes() {
   const r = { status: 0, headers: {}, body: '', writableEnded: false }
@@ -105,4 +105,47 @@ test('projects list, create with dedup label, delete to .trash', async () => {
 test('migrate drops malformed birth fields instead of crashing the chart', () => {
   const p = migrate({ name: 'x', birth_date: '20/05/1990', birth_time: '2pm', events: 'nope' }, 'x')
   assert.equal(p.birth_date, null); assert.equal(p.birth_time, null); assert.deepEqual(p.events, [])
+})
+
+test('Desktop authenticates both the workbench page and the project list', async () => {
+  const routes = []
+  const connection = {}
+  apply({ effect: fn => fn(), webServer: { register: route => { routes.push(route); return () => {} } }, connection })
+  assert.ok(routes.length > 0 && routes.every(route => route.auth === 'required'))
+  const owner = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  for (const url of ['/api/ming-life/app', '/api/ming-life/projects']) {
+    const route = routes.find(r => r.path === url)
+    let status
+    const res = { writeHead(code) { status = code }, end() {} }
+    await route.handler({ url, method: 'GET', headers: { host: '127.0.0.1' } }, res, owner)
+    assert.equal(status, 200, url)
+  }
+})
+
+test('all routes reject missing, revoked and non-owner peers before handling requests', async () => {
+  const routes = []
+  const connection = {}
+  apply({ effect: fn => fn(), webServer: { register: route => { routes.push(route); return () => {} } }, connection })
+  const controller = new AbortController()
+  const revoked = { principal: { kind: 'owner' }, signal: controller.signal }
+  controller.abort()
+  const viewer = { principal: { kind: 'viewer' }, signal: new AbortController().signal }
+  for (const route of routes) {
+    const request = { url: route.path, method: 'POST', headers: {} }
+    const statusFor = async peer => {
+      let status
+      await route.handler(request, { writeHead(code) { status = code }, end() {} }, peer)
+      return status
+    }
+    delete connection.requestRejection
+    assert.equal(await statusFor(), 503)
+    connection.requestRejection = () => undefined
+    assert.equal(await statusFor(viewer), 403)
+    assert.equal(await statusFor(revoked), 401)
+    assert.equal(await statusFor({}), 401)
+    connection.requestRejection = () => 403
+    assert.equal(await statusFor(), 403)
+    connection.requestRejection = () => { throw new Error('unavailable') }
+    assert.equal(await statusFor(), 503)
+  }
 })
