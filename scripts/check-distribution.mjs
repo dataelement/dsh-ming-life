@@ -41,6 +41,12 @@ try {
   assert.equal(installed.version, manifest.version)
 
   const html = await readFile(path.join(root, 'dist/index.html'), 'utf8')
+  for (const [link] of html.matchAll(/<link\b[^>]*>/gi)) {
+    if (/rel="stylesheet"/i.test(link) && /href="https?:/i.test(link)) {
+      assert.match(link, /media="print"/, 'Optional remote CSS must not block the workbench')
+      assert.match(link, /data-optional-style/, 'The client must activate optional CSS after it loads')
+    }
+  }
   const assets = [...html.matchAll(/(?:src|href)="\/api\/ming-life\/app\/([^"?#]+\.(?:js|css))"/g)]
   assert.ok(assets.some(([, file]) => file.endsWith('.js')), 'Missing built JS asset reference')
   assert.ok(assets.some(([, file]) => file.endsWith('.css')), 'Missing built CSS asset reference')
